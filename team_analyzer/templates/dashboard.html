@@ -12,9 +12,15 @@
         body { font-family: 'Inter', 'Biryani', sans-serif; background: #F8F8FD; color: #263240; padding: 2rem; font-size: 16px; font-weight: 500; line-height: 24px; }
         h1 { margin-bottom: 0.5rem; font-weight: 700; color: #263240; }
         .subtitle { color: #6C7889; margin-bottom: 1rem; }
-        .view-selector { margin-bottom: 2rem; display: flex; align-items: center; gap: 1rem; }
+        .controls { margin-bottom: 2rem; display: flex; align-items: flex-start; gap: 2rem; flex-wrap: wrap; }
+        .view-selector { display: flex; align-items: center; gap: 0.5rem; }
         .view-selector label { font-weight: 600; color: #263240; }
         .view-selector select { font-family: 'Inter', sans-serif; font-size: 1rem; padding: 0.4rem 0.8rem; border-radius: 6px; border: 1px solid #E4E9F1; background: #FFFFFF; color: #263240; }
+        .author-filter { display: flex; align-items: flex-start; gap: 0.5rem; }
+        .author-filter > label { font-weight: 600; color: #263240; padding-top: 0.3rem; }
+        .author-checkboxes { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; }
+        .author-checkboxes label { display: flex; align-items: center; gap: 0.3rem; font-size: 0.9rem; color: #3C4653; cursor: pointer; }
+        .author-checkboxes input { accent-color: #3269E3; }
         .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(500px, 1fr)); gap: 1.5rem; margin-bottom: 2rem; }
         .card { background: #FFFFFF; border-radius: 6px; padding: 1.5rem; box-shadow: 0px 2px 4px -1px rgba(30, 39, 50, 0.16); }
         .card h2 { font-size: 1.1rem; margin-bottom: 1rem; color: #6C7889; font-weight: 600; }
@@ -40,14 +46,24 @@
     <h1>Team Metrics Dashboard</h1>
     <p class="subtitle">{{ period_start }} &rarr; {{ period_end }} ({{ "%.1f"|format(weeks) }} weeks)</p>
 
-    <div class="view-selector">
-        <label for="viewSelect">View:</label>
-        <select id="viewSelect">
-            <option value="team">Team Overview</option>
-            {% for author in authors %}
-            <option value="{{ author }}">{{ author }}</option>
-            {% endfor %}
-        </select>
+    <div class="controls">
+        <div class="view-selector">
+            <label for="viewSelect">View:</label>
+            <select id="viewSelect">
+                <option value="team">Team Overview</option>
+                {% for author in authors %}
+                <option value="{{ author }}">{{ author }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="author-filter" id="authorFilter">
+            <label>Include:</label>
+            <div class="author-checkboxes" id="authorCheckboxes">
+                {% for author in authors %}
+                <label><input type="checkbox" value="{{ author }}" checked> {{ author }}</label>
+                {% endfor %}
+            </div>
+        </div>
     </div>
 
     <!-- ==================== TEAM VIEW ==================== -->
@@ -122,7 +138,7 @@
             </div>
         </div>
 
-        <div class="card">
+        <div class="card" id="individualTableCard">
             <h2>Individual Details</h2>
             <table>
                 <thead>
@@ -138,9 +154,9 @@
                         <th>Adj. LOC</th>
                     </tr>
                 </thead>
-                <tbody>
+                <tbody id="individualTableBody">
                     {% for ind in individuals %}
-                    <tr>
+                    <tr data-author="{{ ind.author }}">
                         <td>{{ ind.author }}</td>
                         <td class="num">{{ ind.merge_request_count }}</td>
                         <td class="num">{{ "%.1f"|format(ind.cycle_time_days) if ind.cycle_time_days is not none else "—" }}</td>
@@ -199,11 +215,105 @@
         const trend = {{ trend | tojson }};
         const devTrends = {{ dev_trends | tojson }};
 
+        // ========== Author filtering ==========
+        function getIncludedAuthors() {
+            const boxes = document.querySelectorAll('#authorCheckboxes input');
+            return Array.from(boxes).filter(cb => cb.checked).map(cb => cb.value);
+        }
+
+        function median(arr) {
+            const vals = arr.filter(v => v !== null && v !== undefined);
+            if (vals.length === 0) return null;
+            vals.sort((a, b) => a - b);
+            const mid = Math.floor(vals.length / 2);
+            return vals.length % 2 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2;
+        }
+
+        function aggregateTeamTrend(included) {
+            // Get all month labels from devTrends
+            const allLabels = new Set();
+            for (const author of included) {
+                if (devTrends[author]) {
+                    devTrends[author].labels.forEach(l => allLabels.add(l));
+                }
+            }
+            const labels = Array.from(allLabels).sort();
+
+            const ct = [], lt = [], rt = [], mr_count = [], mrs_per_day = [], pr_size = [], lc = [], alc = [];
+
+            for (const month of labels) {
+                const ctVals = [], ltVals = [], rtVals = [];
+                let totalMrs = 0, totalMrsDay = 0, totalLoc = 0, totalAdjLoc = 0;
+                const prVals = [];
+                let devCount = 0;
+
+                for (const author of included) {
+                    const d = devTrends[author];
+                    if (!d) continue;
+                    const idx = d.labels.indexOf(month);
+                    if (idx === -1) continue;
+
+                    if (d.cycle_time[idx] !== null) ctVals.push(d.cycle_time[idx]);
+                    if (d.lead_time[idx] !== null) ltVals.push(d.lead_time[idx]);
+                    if (d.review_turnaround[idx] !== null) rtVals.push(d.review_turnaround[idx]);
+                    if (d.pr_size[idx] !== null) prVals.push(d.pr_size[idx]);
+                    totalMrs += d.mr_count[idx] || 0;
+                    totalMrsDay += d.mrs_per_day[idx] || 0;
+                    totalLoc += d.loc[idx] || 0;
+                    totalAdjLoc += d.adj_loc[idx] || 0;
+                    devCount++;
+                }
+
+                ct.push(median(ctVals));
+                lt.push(median(ltVals));
+                rt.push(median(rtVals));
+                mr_count.push(totalMrs);
+                mrs_per_day.push(devCount > 0 ? Math.round(totalMrsDay * 100) / 100 : 0);
+                pr_size.push(median(prVals));
+                lc.push(totalLoc);
+                alc.push(totalAdjLoc);
+            }
+
+            return { labels, cycle_time: ct, lead_time: lt, review_turnaround: rt,
+                     mr_count, mrs_per_day, pr_size, loc: lc, adj_loc: alc };
+        }
+
+        function filterIndividualData(included) {
+            const idxs = [];
+            for (let i = 0; i < authors.length; i++) {
+                if (included.includes(authors[i])) idxs.push(i);
+            }
+            return {
+                authors: idxs.map(i => authors[i]),
+                cycleTime: idxs.map(i => cycleTime[i]),
+                leadTime: idxs.map(i => leadTime[i]),
+                deployFreq: idxs.map(i => deployFreq[i]),
+                prSizes: idxs.map(i => prSizes[i]),
+                loc: idxs.map(i => loc[i]),
+                adjLoc: idxs.map(i => adjLoc[i]),
+            };
+        }
+
         // ========== Team charts ==========
-        const teamCharts = [];
+        let teamCharts = [];
+
+        function destroyTeamCharts() {
+            teamCharts.forEach(c => c.destroy());
+            teamCharts = [];
+        }
 
         function createTeamCharts() {
-            if (trend.labels.length <= 1) return;
+            destroyTeamCharts();
+            const included = getIncludedAuthors();
+            const t = aggregateTeamTrend(included);
+            const ind = filterIndividualData(included);
+
+            // Hide/show table rows
+            document.querySelectorAll('#individualTableBody tr').forEach(row => {
+                row.style.display = included.includes(row.dataset.author) ? '' : 'none';
+            });
+
+            if (t.labels.length <= 1) return;
 
             const trendBarOpts = {
                 responsive: true,
@@ -214,10 +324,10 @@
             teamCharts.push(new Chart(document.getElementById('trendDeliveryChart'), {
                 type: 'bar',
                 data: {
-                    labels: trend.labels,
+                    labels: t.labels,
                     datasets: [
-                        { label: 'Cycle Time', data: trend.cycle_time, backgroundColor: '#4393FC' },
-                        { label: 'Lead Time', data: trend.lead_time, backgroundColor: '#7C7DF2' },
+                        { label: 'Cycle Time', data: t.cycle_time, backgroundColor: '#4393FC' },
+                        { label: 'Lead Time', data: t.lead_time, backgroundColor: '#7C7DF2' },
                     ]
                 },
                 options: {
@@ -230,8 +340,8 @@
             teamCharts.push(new Chart(document.getElementById('trendReviewChart'), {
                 type: 'bar',
                 data: {
-                    labels: trend.labels,
-                    datasets: [{ label: 'Review Turnaround', data: trend.review_turnaround, backgroundColor: '#dd2590' }]
+                    labels: t.labels,
+                    datasets: [{ label: 'Review Turnaround', data: t.review_turnaround, backgroundColor: '#dd2590' }]
                 },
                 options: { ...trendBarOpts, scales: { y: { beginAtZero: true, title: { display: true, text: 'Days' } } } }
             }));
@@ -239,8 +349,8 @@
             teamCharts.push(new Chart(document.getElementById('trendMrCountChart'), {
                 type: 'bar',
                 data: {
-                    labels: trend.labels,
-                    datasets: [{ label: 'MRs', data: trend.mr_count, backgroundColor: '#FF794A' }]
+                    labels: t.labels,
+                    datasets: [{ label: 'MRs', data: t.mr_count, backgroundColor: '#FF794A' }]
                 },
                 options: { ...trendBarOpts, scales: { y: { beginAtZero: true, title: { display: true, text: 'Count' } } } }
             }));
@@ -248,8 +358,8 @@
             teamCharts.push(new Chart(document.getElementById('trendMrsPerDayChart'), {
                 type: 'bar',
                 data: {
-                    labels: trend.labels,
-                    datasets: [{ label: 'MRs/day', data: trend.mrs_per_day, backgroundColor: '#1CCC93' }]
+                    labels: t.labels,
+                    datasets: [{ label: 'MRs/day', data: t.mrs_per_day, backgroundColor: '#1CCC93' }]
                 },
                 options: { ...trendBarOpts, scales: { y: { beginAtZero: true, title: { display: true, text: 'MRs/day' } } } }
             }));
@@ -257,8 +367,8 @@
             teamCharts.push(new Chart(document.getElementById('trendPrSizeChart'), {
                 type: 'bar',
                 data: {
-                    labels: trend.labels,
-                    datasets: [{ label: 'PR Size', data: trend.pr_size, backgroundColor: '#E8A418' }]
+                    labels: t.labels,
+                    datasets: [{ label: 'PR Size', data: t.pr_size, backgroundColor: '#E8A418' }]
                 },
                 options: { ...trendBarOpts, scales: { y: { beginAtZero: true, title: { display: true, text: 'Lines' } } } }
             }));
@@ -266,10 +376,10 @@
             teamCharts.push(new Chart(document.getElementById('trendLocChart'), {
                 type: 'bar',
                 data: {
-                    labels: trend.labels,
+                    labels: t.labels,
                     datasets: [
-                        { label: 'Lines of Code', data: trend.loc, backgroundColor: '#3269E3' },
-                        { label: 'Adjusted LOC', data: trend.adj_loc, backgroundColor: '#91CAFF' },
+                        { label: 'Lines of Code', data: t.loc, backgroundColor: '#3269E3' },
+                        { label: 'Adjusted LOC', data: t.adj_loc, backgroundColor: '#91CAFF' },
                     ]
                 },
                 options: {
@@ -283,10 +393,10 @@
             teamCharts.push(new Chart(document.getElementById('deliveryChart'), {
                 type: 'bar',
                 data: {
-                    labels: authors,
+                    labels: ind.authors,
                     datasets: [
-                        { label: 'Cycle Time', data: cycleTime, backgroundColor: '#4393FC' },
-                        { label: 'Lead Time', data: leadTime, backgroundColor: '#7C7DF2' },
+                        { label: 'Cycle Time', data: ind.cycleTime, backgroundColor: '#4393FC' },
+                        { label: 'Lead Time', data: ind.leadTime, backgroundColor: '#7C7DF2' },
                     ]
                 },
                 options: {
@@ -299,8 +409,8 @@
             teamCharts.push(new Chart(document.getElementById('deployChart'), {
                 type: 'bar',
                 data: {
-                    labels: authors,
-                    datasets: [{ label: 'MRs/week', data: deployFreq, backgroundColor: '#1CCC93' }]
+                    labels: ind.authors,
+                    datasets: [{ label: 'MRs/week', data: ind.deployFreq, backgroundColor: '#1CCC93' }]
                 },
                 options: { responsive: true, scales: { y: { beginAtZero: true, title: { display: true, text: 'MRs/week' } } } }
             }));
@@ -308,8 +418,8 @@
             teamCharts.push(new Chart(document.getElementById('prSizeChart'), {
                 type: 'bar',
                 data: {
-                    labels: authors,
-                    datasets: [{ label: 'Median Lines', data: prSizes, backgroundColor: '#E8A418' }]
+                    labels: ind.authors,
+                    datasets: [{ label: 'Median Lines', data: ind.prSizes, backgroundColor: '#E8A418' }]
                 },
                 options: { responsive: true, scales: { y: { beginAtZero: true } } }
             }));
@@ -317,10 +427,10 @@
             teamCharts.push(new Chart(document.getElementById('locChart'), {
                 type: 'bar',
                 data: {
-                    labels: authors,
+                    labels: ind.authors,
                     datasets: [
-                        { label: 'Lines of Code', data: loc, backgroundColor: '#3269E3' },
-                        { label: 'Adjusted LOC', data: adjLoc, backgroundColor: '#91CAFF' },
+                        { label: 'Lines of Code', data: ind.loc, backgroundColor: '#3269E3' },
+                        { label: 'Adjusted LOC', data: ind.adjLoc, backgroundColor: '#91CAFF' },
                     ]
                 },
                 options: { responsive: true, scales: { y: { beginAtZero: true } } }
@@ -421,20 +531,32 @@
         const viewSelect = document.getElementById('viewSelect');
         const teamView = document.getElementById('teamView');
         const devView = document.getElementById('devView');
+        const authorFilter = document.getElementById('authorFilter');
 
         viewSelect.addEventListener('change', function() {
             if (this.value === 'team') {
                 teamView.classList.remove('hidden');
                 devView.classList.add('hidden');
+                authorFilter.classList.remove('hidden');
                 destroyDevCharts();
+                createTeamCharts();
             } else {
                 teamView.classList.add('hidden');
                 devView.classList.remove('hidden');
+                authorFilter.classList.add('hidden');
+                destroyTeamCharts();
                 createDevCharts(this.value);
             }
         });
 
-        // Initialize team charts
+        // Rebuild team charts when checkboxes change
+        document.getElementById('authorCheckboxes').addEventListener('change', function() {
+            if (viewSelect.value === 'team') {
+                createTeamCharts();
+            }
+        });
+
+        // Initialize
         createTeamCharts();
     </script>
 </body>
