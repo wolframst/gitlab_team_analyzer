@@ -1,0 +1,3 @@
+# Production incident log
+# Add entries via: team-analyzer incident add --date YYYY-MM-DD --severity A|B|C|D --description "..." [--caused-by-us]
+incidents: []

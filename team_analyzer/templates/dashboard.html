@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Team Metrics Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: 'Inter', 'Biryani', sans-serif; background: #F8F8FD; color: #263240; padding: 2rem; font-size: 16px; font-weight: 500; line-height: 24px; }
+        h1 { margin-bottom: 0.5rem; font-weight: 700; color: #263240; }
+        .subtitle { color: #6C7889; margin-bottom: 1rem; }
+        .view-selector { margin-bottom: 2rem; display: flex; align-items: center; gap: 1rem; }
+        .view-selector label { font-weight: 600; color: #263240; }
+        .view-selector select { font-family: 'Inter', sans-serif; font-size: 1rem; padding: 0.4rem 0.8rem; border-radius: 6px; border: 1px solid #E4E9F1; background: #FFFFFF; color: #263240; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(500px, 1fr)); gap: 1.5rem; margin-bottom: 2rem; }
+        .card { background: #FFFFFF; border-radius: 6px; padding: 1.5rem; box-shadow: 0px 2px 4px -1px rgba(30, 39, 50, 0.16); }
+        .card h2 { font-size: 1.1rem; margin-bottom: 1rem; color: #6C7889; font-weight: 600; }
+        .card-full { grid-column: 1 / -1; }
+        canvas { max-height: 300px; }
+        canvas.trend-canvas { max-height: 350px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+        th, td { padding: 0.5rem 0.75rem; text-align: left; border-bottom: 1px solid #E4E9F1; }
+        th { background: #F8F8FD; font-weight: 600; color: #263240; }
+        td.num { text-align: right; font-variant-numeric: tabular-nums; }
+        .green { color: #2A9F7C; }
+        .yellow { color: #D18A0C; }
+        .red { color: #DA3616; }
+        .team-metrics { display: flex; gap: 2rem; flex-wrap: wrap; margin-top: 1rem; }
+        .metric-box { background: #F8F8FD; border-radius: 6px; padding: 1rem 1.5rem; border: 1px solid #E4E9F1; }
+        .metric-box .value { font-size: 1.5rem; font-weight: 700; }
+        .metric-box .label { color: #6C7889; font-size: 0.85rem; }
+        .section-title { font-size: 1.3rem; font-weight: 700; margin: 2rem 0 1rem; color: #263240; }
+        .hidden { display: none; }
+    </style>
+</head>
+<body>
+    <h1>Team Metrics Dashboard</h1>
+    <p class="subtitle">{{ period_start }} &rarr; {{ period_end }} ({{ "%.1f"|format(weeks) }} weeks)</p>
+
+    <div class="view-selector">
+        <label for="viewSelect">View:</label>
+        <select id="viewSelect">
+            <option value="team">Team Overview</option>
+            {% for author in authors %}
+            <option value="{{ author }}">{{ author }}</option>
+            {% endfor %}
+        </select>
+    </div>
+
+    <!-- ==================== TEAM VIEW ==================== -->
+    <div id="teamView">
+        {% if trend.labels | length > 1 %}
+        <div class="section-title">Team Trend (monthly)</div>
+        <div class="grid">
+            <div class="card">
+                <h2>Cycle Time &amp; Lead Time (days, team median)</h2>
+                <canvas id="trendDeliveryChart" class="trend-canvas"></canvas>
+            </div>
+            <div class="card">
+                <h2>Review Turnaround (days, team median)</h2>
+                <canvas id="trendReviewChart" class="trend-canvas"></canvas>
+            </div>
+            <div class="card">
+                <h2>MRs / Month</h2>
+                <canvas id="trendMrCountChart" class="trend-canvas"></canvas>
+            </div>
+            <div class="card">
+                <h2>MRs / Day</h2>
+                <canvas id="trendMrsPerDayChart" class="trend-canvas"></canvas>
+            </div>
+            <div class="card">
+                <h2>PR Size (median lines, outliers removed)</h2>
+                <canvas id="trendPrSizeChart" class="trend-canvas"></canvas>
+            </div>
+            <div class="card card-full">
+                <h2>Lines of Code (team total)</h2>
+                <canvas id="trendLocChart" class="trend-canvas"></canvas>
+            </div>
+        </div>
+        {% endif %}
+
+        <div class="section-title">Current Period: Individual Breakdown</div>
+        <div class="grid">
+            <div class="card">
+                <h2>Delivery: Cycle Time &amp; Lead Time (days)</h2>
+                <canvas id="deliveryChart"></canvas>
+            </div>
+            <div class="card">
+                <h2>Deployment Frequency (MRs/week)</h2>
+                <canvas id="deployChart"></canvas>
+            </div>
+            <div class="card">
+                <h2>PR Size (median lines, excl. fixtures)</h2>
+                <canvas id="prSizeChart"></canvas>
+            </div>
+            <div class="card">
+                <h2>Lines of Code vs Adjusted</h2>
+                <canvas id="locChart"></canvas>
+            </div>
+        </div>
+
+        <div class="card" style="margin-bottom: 1.5rem;">
+            <h2>Team-Level Metrics</h2>
+            <div class="team-metrics">
+                <div class="metric-box">
+                    <div class="value {% if review_turnaround <= 1 %}green{% elif review_turnaround <= 2 %}yellow{% else %}red{% endif %}">
+                        {{ "%.1f"|format(review_turnaround) if review_turnaround is not none else "—" }}
+                    </div>
+                    <div class="label">Review Turnaround (days)</div>
+                </div>
+                {% for sev in ["A", "B", "C", "D"] %}
+                <div class="metric-box">
+                    <div class="value {% if incidents.get(sev, 0) <= targets[sev] %}green{% else %}red{% endif %}">
+                        {{ incidents.get(sev, 0) }}
+                    </div>
+                    <div class="label">{{ sev }}-Incidents (target: &le;{{ targets[sev] }}/yr)</div>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>Individual Details</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Author</th>
+                        <th>MRs</th>
+                        <th>Cycle Time</th>
+                        <th>Lead Time</th>
+                        <th>Deploy Freq</th>
+                        <th>PR Size (lines)</th>
+                        <th>PR Files</th>
+                        <th>LOC</th>
+                        <th>Adj. LOC</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for ind in individuals %}
+                    <tr>
+                        <td>{{ ind.author }}</td>
+                        <td class="num">{{ ind.merge_request_count }}</td>
+                        <td class="num">{{ "%.1f"|format(ind.cycle_time_days) if ind.cycle_time_days is not none else "—" }}</td>
+                        <td class="num">{{ "%.1f"|format(ind.lead_time_days) if ind.lead_time_days is not none else "—" }}</td>
+                        <td class="num">{{ "%.1f"|format(ind.deployment_frequency) }}</td>
+                        <td class="num">{{ "%.0f"|format(ind.pr_size_median_lines) }}</td>
+                        <td class="num">{{ "%.0f"|format(ind.pr_size_median_files) }}</td>
+                        <td class="num">{{ ind.lines_of_code }}</td>
+                        <td class="num">{{ ind.adjusted_lines_of_code }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- ==================== DEVELOPER VIEW ==================== -->
+    <div id="devView" class="hidden">
+        <div class="section-title" id="devTitle"></div>
+        <div class="grid">
+            <div class="card">
+                <h2>Cycle Time &amp; Lead Time (days)</h2>
+                <canvas id="devDeliveryChart" class="trend-canvas"></canvas>
+            </div>
+            <div class="card">
+                <h2>Review Turnaround (days)</h2>
+                <canvas id="devReviewChart" class="trend-canvas"></canvas>
+            </div>
+            <div class="card">
+                <h2>MRs / Month</h2>
+                <canvas id="devMrCountChart" class="trend-canvas"></canvas>
+            </div>
+            <div class="card">
+                <h2>MRs / Day</h2>
+                <canvas id="devMrsPerDayChart" class="trend-canvas"></canvas>
+            </div>
+            <div class="card">
+                <h2>PR Size (median lines, outliers removed)</h2>
+                <canvas id="devPrSizeChart" class="trend-canvas"></canvas>
+            </div>
+            <div class="card card-full">
+                <h2>Lines of Code</h2>
+                <canvas id="devLocChart" class="trend-canvas"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const authors = {{ authors | tojson }};
+        const cycleTime = {{ cycle_times | tojson }};
+        const leadTime = {{ lead_times | tojson }};
+        const deployFreq = {{ deploy_freqs | tojson }};
+        const prSizes = {{ pr_sizes | tojson }};
+        const loc = {{ locs | tojson }};
+        const adjLoc = {{ adj_locs | tojson }};
+        const trend = {{ trend | tojson }};
+        const devTrends = {{ dev_trends | tojson }};
+
+        // ========== Team charts ==========
+        const teamCharts = [];
+
+        function createTeamCharts() {
+            if (trend.labels.length <= 1) return;
+
+            const trendBarOpts = {
+                responsive: true,
+                plugins: { legend: { display: false } },
+                scales: { y: { beginAtZero: true } },
+            };
+
+            teamCharts.push(new Chart(document.getElementById('trendDeliveryChart'), {
+                type: 'bar',
+                data: {
+                    labels: trend.labels,
+                    datasets: [
+                        { label: 'Cycle Time', data: trend.cycle_time, backgroundColor: '#4393FC' },
+                        { label: 'Lead Time', data: trend.lead_time, backgroundColor: '#7C7DF2' },
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    plugins: { legend: { position: 'top' } },
+                    scales: { y: { beginAtZero: true, title: { display: true, text: 'Days' } } },
+                }
+            }));
+
+            teamCharts.push(new Chart(document.getElementById('trendReviewChart'), {
+                type: 'bar',
+                data: {
+                    labels: trend.labels,
+                    datasets: [{ label: 'Review Turnaround', data: trend.review_turnaround, backgroundColor: '#dd2590' }]
+                },
+                options: { ...trendBarOpts, scales: { y: { beginAtZero: true, title: { display: true, text: 'Days' } } } }
+            }));
+
+            teamCharts.push(new Chart(document.getElementById('trendMrCountChart'), {
+                type: 'bar',
+                data: {
+                    labels: trend.labels,
+                    datasets: [{ label: 'MRs', data: trend.mr_count, backgroundColor: '#FF794A' }]
+                },
+                options: { ...trendBarOpts, scales: { y: { beginAtZero: true, title: { display: true, text: 'Count' } } } }
+            }));
+
+            teamCharts.push(new Chart(document.getElementById('trendMrsPerDayChart'), {
+                type: 'bar',
+                data: {
+                    labels: trend.labels,
+                    datasets: [{ label: 'MRs/day', data: trend.mrs_per_day, backgroundColor: '#1CCC93' }]
+                },
+                options: { ...trendBarOpts, scales: { y: { beginAtZero: true, title: { display: true, text: 'MRs/day' } } } }
+            }));
+
+            teamCharts.push(new Chart(document.getElementById('trendPrSizeChart'), {
+                type: 'bar',
+                data: {
+                    labels: trend.labels,
+                    datasets: [{ label: 'PR Size', data: trend.pr_size, backgroundColor: '#E8A418' }]
+                },
+                options: { ...trendBarOpts, scales: { y: { beginAtZero: true, title: { display: true, text: 'Lines' } } } }
+            }));
+
+            teamCharts.push(new Chart(document.getElementById('trendLocChart'), {
+                type: 'bar',
+                data: {
+                    labels: trend.labels,
+                    datasets: [
+                        { label: 'Lines of Code', data: trend.loc, backgroundColor: '#3269E3' },
+                        { label: 'Adjusted LOC', data: trend.adj_loc, backgroundColor: '#91CAFF' },
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    plugins: { legend: { position: 'top' } },
+                    scales: { y: { beginAtZero: true, title: { display: true, text: 'Lines' } } },
+                }
+            }));
+
+            // Per-period individual bar charts
+            teamCharts.push(new Chart(document.getElementById('deliveryChart'), {
+                type: 'bar',
+                data: {
+                    labels: authors,
+                    datasets: [
+                        { label: 'Cycle Time', data: cycleTime, backgroundColor: '#4393FC' },
+                        { label: 'Lead Time', data: leadTime, backgroundColor: '#7C7DF2' },
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    plugins: { legend: { position: 'top' } },
+                    scales: { y: { beginAtZero: true, title: { display: true, text: 'Days' } } }
+                }
+            }));
+
+            teamCharts.push(new Chart(document.getElementById('deployChart'), {
+                type: 'bar',
+                data: {
+                    labels: authors,
+                    datasets: [{ label: 'MRs/week', data: deployFreq, backgroundColor: '#1CCC93' }]
+                },
+                options: { responsive: true, scales: { y: { beginAtZero: true, title: { display: true, text: 'MRs/week' } } } }
+            }));
+
+            teamCharts.push(new Chart(document.getElementById('prSizeChart'), {
+                type: 'bar',
+                data: {
+                    labels: authors,
+                    datasets: [{ label: 'Median Lines', data: prSizes, backgroundColor: '#E8A418' }]
+                },
+                options: { responsive: true, scales: { y: { beginAtZero: true } } }
+            }));
+
+            teamCharts.push(new Chart(document.getElementById('locChart'), {
+                type: 'bar',
+                data: {
+                    labels: authors,
+                    datasets: [
+                        { label: 'Lines of Code', data: loc, backgroundColor: '#3269E3' },
+                        { label: 'Adjusted LOC', data: adjLoc, backgroundColor: '#91CAFF' },
+                    ]
+                },
+                options: { responsive: true, scales: { y: { beginAtZero: true } } }
+            }));
+        }
+
+        // ========== Developer charts ==========
+        let devChartInstances = [];
+
+        function destroyDevCharts() {
+            devChartInstances.forEach(c => c.destroy());
+            devChartInstances = [];
+        }
+
+        function createDevCharts(author) {
+            destroyDevCharts();
+            const d = devTrends[author];
+            if (!d || d.labels.length === 0) return;
+
+            document.getElementById('devTitle').textContent = author + ' — Monthly Trend';
+
+            const opts = {
+                responsive: true,
+                plugins: { legend: { display: false } },
+                scales: { y: { beginAtZero: true } },
+            };
+
+            devChartInstances.push(new Chart(document.getElementById('devDeliveryChart'), {
+                type: 'bar',
+                data: {
+                    labels: d.labels,
+                    datasets: [
+                        { label: 'Cycle Time', data: d.cycle_time, backgroundColor: '#4393FC' },
+                        { label: 'Lead Time', data: d.lead_time, backgroundColor: '#7C7DF2' },
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    plugins: { legend: { position: 'top' } },
+                    scales: { y: { beginAtZero: true, title: { display: true, text: 'Days' } } },
+                }
+            }));
+
+            devChartInstances.push(new Chart(document.getElementById('devReviewChart'), {
+                type: 'bar',
+                data: {
+                    labels: d.labels,
+                    datasets: [{ label: 'Review Turnaround', data: d.review_turnaround, backgroundColor: '#dd2590' }]
+                },
+                options: { ...opts, scales: { y: { beginAtZero: true, title: { display: true, text: 'Days' } } } }
+            }));
+
+            devChartInstances.push(new Chart(document.getElementById('devMrCountChart'), {
+                type: 'bar',
+                data: {
+                    labels: d.labels,
+                    datasets: [{ label: 'MRs', data: d.mr_count, backgroundColor: '#FF794A' }]
+                },
+                options: { ...opts, scales: { y: { beginAtZero: true, title: { display: true, text: 'Count' } } } }
+            }));
+
+            devChartInstances.push(new Chart(document.getElementById('devMrsPerDayChart'), {
+                type: 'bar',
+                data: {
+                    labels: d.labels,
+                    datasets: [{ label: 'MRs/day', data: d.mrs_per_day, backgroundColor: '#1CCC93' }]
+                },
+                options: { ...opts, scales: { y: { beginAtZero: true, title: { display: true, text: 'MRs/day' } } } }
+            }));
+
+            devChartInstances.push(new Chart(document.getElementById('devPrSizeChart'), {
+                type: 'bar',
+                data: {
+                    labels: d.labels,
+                    datasets: [{ label: 'PR Size', data: d.pr_size, backgroundColor: '#E8A418' }]
+                },
+                options: { ...opts, scales: { y: { beginAtZero: true, title: { display: true, text: 'Lines' } } } }
+            }));
+
+            devChartInstances.push(new Chart(document.getElementById('devLocChart'), {
+                type: 'bar',
+                data: {
+                    labels: d.labels,
+                    datasets: [
+                        { label: 'Lines of Code', data: d.loc, backgroundColor: '#3269E3' },
+                        { label: 'Adjusted LOC', data: d.adj_loc, backgroundColor: '#91CAFF' },
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    plugins: { legend: { position: 'top' } },
+                    scales: { y: { beginAtZero: true, title: { display: true, text: 'Lines' } } },
+                }
+            }));
+        }
+
+        // ========== View switching ==========
+        const viewSelect = document.getElementById('viewSelect');
+        const teamView = document.getElementById('teamView');
+        const devView = document.getElementById('devView');
+
+        viewSelect.addEventListener('change', function() {
+            if (this.value === 'team') {
+                teamView.classList.remove('hidden');
+                devView.classList.add('hidden');
+                destroyDevCharts();
+            } else {
+                teamView.classList.add('hidden');
+                devView.classList.remove('hidden');
+                createDevCharts(this.value);
+            }
+        });
+
+        // Initialize team charts
+        createTeamCharts();
+    </script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68.0", "setuptools-scm"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "team-analyzer"
+version = "0.1.0"
+description = "Team delivery, quality, and sustainability metrics from GitLab"
+requires-python = ">=3.11"
+dependencies = [
+    "click>=8.1",
+    "requests>=2.31",
+    "rich>=13.0",
+    "jinja2>=3.1",
+    "pyyaml>=6.0",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "responses>=0.25",
+]
+
+[project.scripts]
+team-analyzer = "team_analyzer.cli:cli"
+
+[tool.setuptools.packages.find]
+include = ["team_analyzer*"]
