@@ -10,6 +10,7 @@ load_dotenv()
 GITLAB_API_BASE = "https://gitlab.com/api/v4"
 GITLAB_TOKEN_ENV = "GITLAB_TOKEN_CLAUDE"
 GITLAB_GROUP_ENV = "GITLAB_GROUP"
+GITLAB_CONCURRENCY = int(os.environ.get("GITLAB_CONCURRENCY", "10"))
 
 # Default environment for deployments
 DEFAULT_ENVIRONMENT = "production"
